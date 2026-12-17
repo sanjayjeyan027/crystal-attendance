@@ -1,0 +1,561 @@
+// =====================================================================
+//  Crystal Packaging - face engine (runs on the phone, in the browser)
+//  Human 3.3.6 (MIT licence, github.com/vladmandic/human) on TensorFlow.js:
+//    blazeface   finds faces             facemesh  468 points (blink, head turn, alignment)
+//    antispoof   photo / screen check    liveness  live-person check
+//  Recognition: InsightFace "mobilenet-swish" (ArcFace-type, 512 numbers; TFJS port,
+//  MIT licence, github.com/vladmandic/insightface). The face is first ALIGNED to the
+//  standard 112 x 112 ArcFace position (eyes, nose tip, mouth corners from the mesh),
+//  and the descriptor is the average of the picture and its mirror image.
+//  Calibrated on Human's sample photos (13 Nov 2026): same person front-facing median
+//  cosine 0.57 (lowest 0.37), different people 99% below 0.30, highest 0.46.
+//  Nothing here decides WHO the person is: the descriptor goes to the server,
+//  which compares it with the encrypted templates. No photo is uploaded for attendance.
+// =====================================================================
+
+export const MODEL = 'arcface-mobilenet-swish-aligned-v1'; // must equal CONFIG.MODEL in Code.gs
+const BASE = 'https://cdn.jsdelivr.net/npm/@vladmandic/human@3.3.6/';
+const ARC_URL = 'https://cdn.jsdelivr.net/gh/vladmandic/insightface@c972aafea46d7481273c606cff4c6d5135ae1dc3/models/insightface-mobilenet-swish.json';
+const ARC_CACHE = 'indexeddb://cp-arcface-mobilenet-swish-v1';
+const DIM = 512;
+// ArcFace 112 x 112 template: picture-left eye, picture-right eye, nose tip, picture-left and picture-right mouth corner
+const TPL = [[38.2946, 51.6963], [73.5318, 51.5014], [56.0252, 71.7366], [41.5493, 92.3655], [70.7299, 92.2041]];
+
+const CFG = {
+  modelBasePath: BASE + 'models/',
+  cacheModels: true,          // models are kept in the browser after the first download
+  cacheSensitivity: 0,        // never reuse a previous person's result
+  warmup: 'face',
+  debug: false,
+  filter: { enabled: true, equalization: false, flip: false },
+  face: {
+    enabled: true,
+    detector: { rotation: true, maxDetected: 2, minConfidence: 0.45, skipFrames: 0, skipTime: 0, return: false },
+    mesh: { enabled: true },
+    attention: { enabled: false },
+    iris: { enabled: false },
+    emotion: { enabled: false },
+    description: { enabled: false },
+    antispoof: { enabled: true, skipFrames: 0, skipTime: 0 },
+    liveness: { enabled: true, skipFrames: 0, skipTime: 0 },
+  },
+  body: { enabled: false }, hand: { enabled: false }, object: { enabled: false },
+  gesture: { enabled: false }, segmentation: { enabled: false },
+};
+// LIGHT frames (tracking, blink, head turn) skip anti-spoof, liveness and the descriptor.
+const LIGHT = { face: { antispoof: { enabled: false }, liveness: { enabled: false } } };
+const FULL = { face: { antispoof: { enabled: true }, liveness: { enabled: true } } };
+
+const T = {
+  minFacePx: 150,       // face box must be at least this many camera pixels wide
+  minFaceFrac: 0.2,     // ... and this share of the picture width
+  frontYaw: 0.17,       // |yaw| below this = looking at the camera
+  turnYaw: 0.3,         // |yaw| above this = head turned (about 17 degrees)
+  sideMax: 0.6,         // registration side views: not more than this
+  maxJump: 0.22,        // face centre may not jump more than this between frames (no swapping)
+  attemptMs: 12000,
+  challengeMs: 7000,
+};
+
+let human = null;
+let arc = null;
+// live diagnostics (frames seen, why the last frame was not used) for the test screens
+export const STATS = { frames: 0, faces: 0, why: '', yaw: 0, real: null, live: null, emb: false, ms: 0 };
+let loading = null;
+
+export async function loadEngine(progress) {
+  if (human) return human;
+  if (!loading) {
+    loading = (async () => {
+      progress && progress('Loading face library…');
+      const H = await import(BASE + 'dist/human.esm.js');
+      const h = new H.Human(CFG);
+      progress && progress('Loading face models (first time only, about 17 MB)…');
+      await h.load();
+      try { arc = await h.tf.loadGraphModel(ARC_CACHE); } catch (e) { arc = null; }
+      if (!arc) {
+        arc = await h.tf.loadGraphModel(ARC_URL);
+        try { await arc.save(ARC_CACHE); } catch (e) { /* private mode: no cache */ }
+      }
+      progress && progress('Starting the face engine…');
+      await h.warmup();
+      human = h;
+      h.tf.tidy(() => { arc.execute(h.tf.zeros([1, 112, 112, 3])); });
+      return h;
+    })();
+    loading.catch(() => { loading = null; });
+  }
+  return loading;
+}
+
+export function engineInfo() {
+  return human ? { version: human.version, backend: human.tf && human.tf.getBackend ? human.tf.getBackend() : '' } : null;
+}
+
+// Cosine similarity, same as Code.gs similarity_(): 1 = identical, 0 = unrelated.
+export function similarity(a, b) {
+  let d = 0, x = 0, y = 0;
+  for (let i = 0; i < a.length; i++) { d += a[i] * b[i]; x += a[i] * a[i]; y += b[i] * b[i]; }
+  return x > 0 && y > 0 ? d / Math.sqrt(x * y) : 0;
+}
+
+function unit(v) {
+  let n = 0;
+  for (let i = 0; i < v.length; i++) n += v[i] * v[i];
+  n = Math.sqrt(n) || 1;
+  return Array.from(v, x => x / n);
+}
+
+export function meanVec(list) {
+  const m = new Array(list[0].length).fill(0);
+  list.forEach(v => { const u = unit(v); for (let i = 0; i < m.length; i++) m[i] += u[i]; });
+  return unit(m);
+}
+
+// Least-squares similarity transform (rotation + scale + shift) from the 5 face points to TPL.
+function simT(src, dst) {
+  let px = 0, py = 0, qx = 0, qy = 0;
+  src.forEach((p, i) => { px += p[0]; py += p[1]; qx += dst[i][0]; qy += dst[i][1]; });
+  px /= 5; py /= 5; qx /= 5; qy /= 5;
+  let s = 0, a = 0, b = 0;
+  src.forEach((p, i) => { const x = p[0] - px, y = p[1] - py, u = dst[i][0] - qx, v = dst[i][1] - qy; s += x * x + y * y; a += x * u + y * v; b += x * v - y * u; });
+  a /= s; b /= s;
+  return { a: a, b: b, tx: qx - (a * px - b * py), ty: qy - (b * px + a * py) };
+}
+
+let alignCanvas = null;
+// ArcFace descriptor of one face: align, run the picture + its mirror, average, unit length.
+function arcEmbed(source, mesh) {
+  if (!arc || !mesh || mesh.length < 468) return null;
+  const mid = (i, j) => [(mesh[i][0] + mesh[j][0]) / 2, (mesh[i][1] + mesh[j][1]) / 2];
+  const t = simT([mid(33, 133), mid(362, 263), [mesh[1][0], mesh[1][1]], [mesh[61][0], mesh[61][1]], [mesh[291][0], mesh[291][1]]], TPL);
+  if (!isFinite(t.a) || !isFinite(t.b)) return null;
+  if (!alignCanvas) { alignCanvas = document.createElement('canvas'); alignCanvas.width = 112; alignCanvas.height = 112; }
+  const g = alignCanvas.getContext('2d', { willReadFrequently: true });
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = '#000';
+  g.fillRect(0, 0, 112, 112);
+  g.setTransform(t.a, t.b, -t.b, t.a, t.tx, t.ty);
+  g.drawImage(source, 0, 0);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  const tf = human.tf;
+  return tf.tidy(() => {
+    const x = tf.expandDims(tf.div(tf.cast(tf.browser.fromPixels(alignCanvas), 'float32'), 255), 0);
+    const b = tf.concat([x, tf.reverse(x, 2)], 0);
+    let e = arc.execute(b);
+    if (Array.isArray(e)) e = e[0];
+    e = tf.reshape(e, [2, -1]);
+    e = tf.div(e, tf.norm(e, 'euclidean', 1, true));
+    return unit(tf.sum(e, 0).dataSync());
+  });
+}
+
+const round4 = v => Array.from(v, x => Math.round(x * 10000) / 10000);
+const avg = a => (a.length ? a.reduce((x, y) => x + y, 0) / a.length : 0);
+const now = () => performance.now();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// Reads the useful numbers out of one Human face result.
+function info(f, W, H) {
+  const m = f.mesh || [];
+  let yaw = 0, open = null;
+  if (m.length >= 468) {
+    const xd = m[33][0] - m[263][0];
+    const zd = (m[33][2] || 0) - (m[263][2] || 0);
+    yaw = xd !== 0 ? zd / xd : 0;
+    const l = Math.abs(m[374][1] - m[386][1]) / Math.max(1e-6, Math.abs(m[443][1] - m[450][1]));
+    const r = Math.abs(m[145][1] - m[159][1]) / Math.max(1e-6, Math.abs(m[223][1] - m[230][1]));
+    open = (l + r) / 2;
+  }
+  const [x, y, w, h] = f.box;
+  return {
+    box: f.box, w: w, frac: w / Math.max(1, W), cx: (x + w / 2) / W, cy: (y + h / 2) / H,
+    yaw: yaw, open: open, score: f.faceScore || f.boxScore || f.score || 0,
+    real: typeof f.real === 'number' ? f.real : null, live: typeof f.live === 'number' ? f.live : null,
+    emb: null, mesh: m,
+  };
+}
+
+// descriptor for the biggest face of a FULL frame
+function addEmb(faces, source) {
+  const f = faces.slice().sort((a, b) => b.w - a.w)[0];
+  if (f) { const e = arcEmbed(source, f.mesh); f.emb = e && e.length === DIM ? e : null; }
+  return faces;
+}
+
+// For tests and diagnostics: analyse a still picture.
+export async function analyzeImage(img) {
+  const h = await loadEngine();
+  const r = await h.detect(img, FULL);
+  const W = img.naturalWidth || img.width, H = img.naturalHeight || img.height;
+  return (r.face || []).map(f => { const x = info(f, W, H); const e = arcEmbed(img, f.mesh); x.emb = e && e.length === DIM ? e : null; return x; });
+}
+
+// ---------------------------------------------------------------- camera
+export async function openCamera(video, facing) {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) throw camErr('NOSUPPORT');
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: facing || 'user', width: { ideal: 1280 }, height: { ideal: 720 } } });
+  } catch (e) {
+    throw camErr(e && e.name);
+  }
+  video.srcObject = stream;
+  video.setAttribute('playsinline', '');
+  video.muted = true;
+  await new Promise((res, rej) => {
+    if (video.readyState >= 2) return res();
+    video.onloadeddata = () => res();
+    setTimeout(() => rej(camErr('TIMEOUT')), 10000);
+  });
+  await video.play().catch(() => {});
+  return stream;
+}
+
+export function stopCamera(video) {
+  const s = video && video.srcObject;
+  if (s && s.getTracks) s.getTracks().forEach(t => t.stop());
+  if (video) video.srcObject = null;
+}
+
+function camErr(name) {
+  const msg = {
+    NotAllowedError: 'Camera permission was refused. Allow the camera for this app in the browser settings (lock icon → Permissions → Camera).',
+    SecurityError: 'Camera needs a secure (https) page.',
+    NotFoundError: 'No camera found on this device.',
+    NotReadableError: 'The camera is being used by another app. Close it and try again.',
+    OverconstrainedError: 'This camera mode is not available.',
+    NOSUPPORT: 'This browser cannot use the camera. Use Google Chrome on Android.',
+    TIMEOUT: 'The camera did not start. Close other camera apps and try again.',
+  }[name] || ('Camera error: ' + name);
+  const e = new Error(msg);
+  e.code = 'CAMERA';
+  return e;
+}
+
+// Crops the face into a 240 x 240 JPEG for the ID photo (kept encrypted on the server).
+export function cropPhoto(video, box) {
+  const [x, y, w, h] = box;
+  const side = Math.max(w, h) * 1.7;
+  const cx = x + w / 2, cy = y + h / 2 - h * 0.05;
+  const c = document.createElement('canvas');
+  c.width = 240; c.height = 240;
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff';
+  g.fillRect(0, 0, 240, 240);
+  g.drawImage(video, cx - side / 2, cy - side / 2, side, side, 0, 0, 240, 240);
+  let q = 0.82, url = c.toDataURL('image/jpeg', q);
+  while (url.length * 0.75 > 33000 && q > 0.4) { q -= 0.12; url = c.toDataURL('image/jpeg', q); }
+  return url;
+}
+
+// ---------------------------------------------------------------- frame loop helper
+class FrameSource {
+  constructor(video, canvas, mirror) { this.video = video; this.canvas = canvas; this.mirror = mirror; this.stopped = false; }
+  async frame(full) {
+    if (this.stopped) throw stopErr();
+    // next camera frame; the timer keeps the loop going if the browser pauses frame callbacks
+    await new Promise(r => {
+      let done = false;
+      const fin = () => { if (!done) { done = true; r(); } };
+      if (this.video.requestVideoFrameCallback) this.video.requestVideoFrameCallback(fin); else requestAnimationFrame(fin);
+      setTimeout(fin, 150);
+    });
+    if (this.stopped) throw stopErr();
+    const W = this.video.videoWidth, H = this.video.videoHeight;
+    const res = await human.detect(this.video, full ? FULL : LIGHT);
+    if (this.stopped) throw stopErr();
+    const faces = (res.face || []).filter(f => (f.faceScore || f.boxScore || 0) > 0.4).map(f => info(f, W, H));
+    if (full) addEmb(faces, this.video);
+    this.draw(faces, W, H);
+    STATS.frames++; STATS.faces = faces.length; STATS.ms = Math.round(now() - this.lastT || 0); this.lastT = now();
+    if (faces[0]) { STATS.yaw = +faces[0].yaw.toFixed(2); STATS.real = faces[0].real; STATS.live = faces[0].live; STATS.emb = !!faces[0].emb; }
+    return { faces: faces, W: W, H: H, t: now() };
+  }
+  draw(faces, W, H, color) {
+    const c = this.canvas;
+    if (!c) return;
+    if (c.width !== W || c.height !== H) { c.width = W; c.height = H; }
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, W, H);
+    g.lineWidth = Math.max(3, W / 160);
+    faces.forEach(f => {
+      const [x, y, w, h] = f.box;
+      const k = Math.min(w, h) * 0.22;
+      g.strokeStyle = color || this.color || 'rgba(255,255,255,.9)';
+      g.beginPath();
+      [[x, y + k, x, y, x + k, y], [x + w - k, y, x + w, y, x + w, y + k], [x + w, y + h - k, x + w, y + h, x + w - k, y + h], [x + k, y + h, x, y + h, x, y + h - k]]
+        .forEach(p => { g.moveTo(p[0], p[1]); g.lineTo(p[2], p[3]); g.lineTo(p[4], p[5]); });
+      g.stroke();
+    });
+  }
+  stop() { this.stopped = true; }
+}
+function stopErr() { const e = new Error('stopped'); e.code = 'STOPPED'; return e; }
+
+const MSG = {
+  noface: ['Look at the camera', 'கேமராவைப் பாருங்கள்'],
+  many: ['One person at a time', 'ஒருவர் மட்டும் நில்லுங்கள்'],
+  closer: ['Come a little closer', 'சற்று அருகில் வாருங்கள்'],
+  centre: ['Keep your face in the circle', 'முகத்தை வட்டத்திற்குள் வையுங்கள்'],
+  front: ['Look straight at the camera', 'நேராக கேமராவைப் பாருங்கள்'],
+  hold: ['Hold still…', 'அசையாமல் இருங்கள்…'],
+  blink: ['Blink your eyes slowly', 'கண்களை மெதுவாக சிமிட்டுங்கள்'],
+  turn: ['Turn your head a little to one side, then back', 'தலையை சற்று ஒரு பக்கம் திருப்பி, மீண்டும் நேராகப் பாருங்கள்'],
+  back: ['Now look straight again', 'இப்போது மீண்டும் நேராகப் பாருங்கள்'],
+  checking: ['Checking…', 'சரிபார்க்கிறது…'],
+  left: ['Turn your head slightly to one side', 'தலையை சற்று ஒரு பக்கம் திருப்புங்கள்'],
+  other: ['Now slightly to the OTHER side', 'இப்போது மறு பக்கம் சற்று திருப்புங்கள்'],
+};
+
+// One person, big enough, inside the circle. Returns [face] or [null, messageKey].
+function pickFace(fr) {
+  if (!fr.faces.length) return [null, 'noface'];
+  if (fr.faces.length > 1) {
+    const big = fr.faces.slice().sort((a, b) => b.w - a.w);
+    if (big[1].w > big[0].w * 0.55) return [null, 'many'];
+  }
+  const f = fr.faces.slice().sort((a, b) => b.w - a.w)[0];
+  if (f.w < T.minFacePx || f.frac < T.minFaceFrac) return [null, 'closer'];
+  if (Math.abs(f.cx - 0.5) > 0.24 || Math.abs(f.cy - 0.48) > 0.28) return [null, 'centre'];
+  return [f, null];
+}
+
+// =====================================================================
+//  ATTENDANCE SCANNER: waits for a face, runs one liveness-checked attempt,
+//  returns { embedding, liveness } for the server.  rules come from the server.
+// =====================================================================
+export class Scanner {
+  constructor(video, canvas, opts) {
+    this.video = video; this.canvas = canvas;
+    this.rules = opts.rules || { challenge: 'blink', antispoofMin: 0.6, livenessMin: 0.6 };
+    this.onPrompt = opts.onPrompt || (() => {});
+    this.src = null;
+    this.busy = false;
+  }
+
+  async start() {
+    await loadEngine();
+    await openCamera(this.video, 'user');
+    this.src = new FrameSource(this.video, this.canvas, true);
+  }
+
+  stop() {
+    if (this.src) this.src.stop();
+    stopCamera(this.video);
+  }
+
+  prompt(key, extra) { const m = MSG[key] || [key, '']; this.onPrompt({ key: key, en: m[0], ta: m[1], extra: extra || null }); }
+
+  // Resolves when a person has stood in front of the camera for a moment.
+  async waitForPerson() {
+    let since = 0;
+    for (;;) {
+      const fr = await this.src.frame(false);
+      const [f, why] = pickFace(fr);
+      if (!f) { since = 0; this.prompt(why === 'noface' ? 'noface' : why); continue; }
+      if (Math.abs(f.yaw) > T.frontYaw) { since = 0; this.prompt('front'); continue; }
+      if (!since) since = fr.t;
+      this.prompt('hold');
+      if (fr.t - since > 250) return f;
+    }
+  }
+
+  // Waits until the face has left (or a few seconds passed) so one person is not scanned twice in a row.
+  async waitForClear(maxMs) {
+    const t0 = now();
+    let gone = 0;
+    while (now() - t0 < (maxMs || 6000)) {
+      const fr = await this.src.frame(false);
+      if (!fr.faces.length) { if (!gone) gone = fr.t; if (fr.t - gone > 700) return; } else gone = 0;
+    }
+  }
+
+  // One full attempt. Throws {code:'RETRY', key} for "try again" situations.
+  async attempt() {
+    const R = this.rules;
+    const t0 = now();
+    const embs = [], reals = [], lives = [], opens = [];
+    let last = null, lostAt = 0;
+    const timeLeft = () => T.attemptMs - (now() - t0);
+    const track = (fr) => {
+      const [f, why] = pickFace(fr);
+      if (!f) {
+        if (why === 'many') throw retry('many');
+        if (!lostAt) lostAt = fr.t;
+        if (fr.t - lostAt > 700) throw retry('noface');
+        return null;
+      }
+      lostAt = 0;
+      if (last && (Math.abs(f.cx - last.cx) > T.maxJump || Math.abs(f.cy - last.cy) > T.maxJump || f.w / last.w > 1.6 || f.w / last.w < 0.6)) throw retry('centre');
+      last = f;
+      return f;
+    };
+    // A: two straight-on frames with descriptor + anti-spoof + liveness
+    this.prompt('hold');
+    while (embs.length < 2) {
+      if (timeLeft() < 0) throw retry('front');
+      const fr = await this.src.frame(true);
+      const f = track(fr);
+      if (!f) continue;
+      if (Math.abs(f.yaw) > T.frontYaw) { this.prompt('front'); continue; }
+      if (f.open !== null) opens.push(f.open);
+      if (f.emb && f.real !== null && f.live !== null) { embs.push(f.emb); reals.push(f.real); lives.push(f.live); }
+    }
+    // quick fail on obvious photos / screens before asking for a blink
+    if (avg(reals) < R.antispoofMin * 0.6) throw retry('spoof', { real: avg(reals) });
+    // B: challenge
+    let ch = R.challenge;
+    if (ch === 'random') ch = Math.random() < 0.5 ? 'blink' : 'turn';
+    if (ch === 'both') ch = 'blink+turn';
+    const need = ch === 'off' ? [] : ch.split('+');
+    const done = [];
+    const baseOpen = opens.length ? avg(opens) : null;
+    for (const c of need) {
+      this.prompt(c);
+      const c0 = now();
+      let closed = false, turned = false;
+      for (;;) {
+        if (now() - c0 > T.challengeMs || timeLeft() < 0) throw retry(c === 'blink' ? 'noblink' : 'noturn');
+        const fr = await this.src.frame(false);
+        const f = track(fr);
+        if (!f) continue;
+        if (c === 'blink') {
+          if (f.open === null || baseOpen === null) continue;
+          if (!closed && f.open < Math.min(0.2, baseOpen * 0.6)) closed = true;
+          else if (closed && f.open > baseOpen * 0.75) break;
+        } else {
+          if (!turned && Math.abs(f.yaw) > T.turnYaw) { turned = true; this.prompt('back'); }
+          else if (turned && Math.abs(f.yaw) < T.frontYaw) break;
+        }
+      }
+      done.push(c);
+    }
+    // C: one more straight-on frame after the challenge (same face?)
+    this.prompt('checking');
+    let after = null;
+    while (!after) {
+      if (timeLeft() < -3000) throw retry('front');
+      const fr = await this.src.frame(true);
+      const f = track(fr);
+      if (!f || Math.abs(f.yaw) > T.frontYaw || !f.emb) continue;
+      after = f;
+    }
+    reals.push(after.real); lives.push(after.live);
+    const consistency = similarity(meanVec(embs), after.emb);
+    if (consistency < 0.5) throw retry('changed');
+    const embedding = meanVec(embs.concat([after.emb]));
+    const L = { real: round2(avg(reals)), live: round2(avg(lives)), challenge: need.length ? done.join('+') : 'none', passed: need.length > 0 && done.length === need.length, consistency: round2(consistency), frames: embs.length + 1 };
+    if (L.real < R.antispoofMin) throw retry('spoof', L);
+    if (L.live < R.livenessMin) throw retry('notlive', L);
+    return { embedding: round4(embedding), liveness: L, ms: Math.round(now() - t0) };
+  }
+}
+
+function retry(key, data) { const e = new Error(key); e.code = 'RETRY'; e.key = key; e.data = data || null; return e; }
+function round2(x) { return Math.round(x * 100) / 100; }
+
+// =====================================================================
+//  FACE REGISTRATION (admin phone). Collects 3 straight + 2 side + 1 straight
+//  descriptors, checks liveness, takes the ID photo. Calls onStep for the UI.
+// =====================================================================
+export class Enroller {
+  constructor(video, canvas, opts) {
+    this.video = video; this.canvas = canvas;
+    this.rules = opts.rules || { challenge: 'blink', antispoofMin: 0.6, livenessMin: 0.6 };
+    this.onStep = opts.onStep || (() => {});
+    this.facing = opts.facing || 'user';
+    this.src = null;
+    this.skipSides = false;
+  }
+
+  async start() {
+    await loadEngine();
+    await openCamera(this.video, this.facing);
+    this.src = new FrameSource(this.video, this.canvas, this.facing === 'user');
+  }
+
+  stop() { if (this.src) this.src.stop(); stopCamera(this.video); }
+
+  step(key, n, total) { const m = MSG[key] || [key, '']; this.onStep({ key: key, en: m[0], ta: m[1], n: n, total: total }); }
+
+  async run() {
+    const R = this.rules;
+    const out = [], reals = [], lives = [];
+    let photo = null, bestFront = 0, lastAt = 0, last = null;
+    const TOTAL = 6;
+    // waits for a frame that passes want(); returns null if stopAt() becomes true first
+    const grab = async (want, key, stopAt) => {
+      let hint = key;
+      for (;;) {
+        if (stopAt && stopAt()) return null;
+        this.step(hint, out.length, TOTAL);
+        const fr = await this.src.frame(true);
+        const [f, why] = pickFace(fr);
+        hint = key;
+        if (!f) { hint = why; STATS.why = why; continue; }
+        if (!f.emb || f.real === null) { STATS.why = 'no descriptor'; continue; }
+        if (!want(f)) { STATS.why = 'angle ' + f.yaw.toFixed(2); continue; }
+        if (fr.t - lastAt < 350) { STATS.why = 'spacing'; continue; }
+        if (last && similarity(last.emb, f.emb) < 0.25) { hint = 'many'; STATS.why = 'different face'; continue; }
+        STATS.why = 'captured';
+        lastAt = fr.t;
+        last = f;
+        out.push(f.emb); reals.push(f.real); lives.push(f.live);
+        if (Math.abs(f.yaw) < T.frontYaw && f.score >= bestFront) { bestFront = f.score; photo = cropPhoto(this.video, f.box); }
+        return f;
+      }
+    };
+    const front = f => Math.abs(f.yaw) < T.frontYaw;
+    for (let i = 0; i < 3; i++) await grab(front, 'front');
+    // live person: blink once (unless the admin switched challenges off)
+    if (R.challenge !== 'off') {
+      const base = [];
+      this.step('blink', out.length, TOTAL);
+      let closed = false;
+      const t0 = now();
+      for (;;) {
+        if (now() - t0 > 15000) throw retry('noblink');
+        const fr = await this.src.frame(false);
+        const [f] = pickFace(fr);
+        if (!f || f.open === null) continue;
+        if (base.length < 3) { base.push(f.open); continue; }
+        const b = avg(base);
+        if (!closed && f.open < Math.min(0.2, b * 0.6)) closed = true;
+        else if (closed && f.open > b * 0.75) break;
+      }
+    }
+    // side views make recognition work when people do not stand perfectly straight
+    let sideSign = 0;
+    const tSide = now();
+    const side = f => Math.abs(f.yaw) > T.frontYaw + 0.03 && Math.abs(f.yaw) < T.sideMax && (sideSign === 0 || Math.sign(f.yaw) !== sideSign);
+    const giveUp = () => this.skipSides || now() - tSide > 30000;
+    for (let i = 0; i < 2; i++) {
+      const f = await grab(side, i === 0 ? 'left' : 'other', giveUp);
+      if (!f) break;
+      sideSign = Math.sign(f.yaw);
+    }
+    await grab(front, 'front');
+    const minSelf = Math.min.apply(null, out.map((v, i) => similarity(v, meanVec(out.filter((_, j) => j !== i)))));
+    const real = avg(reals), live = avg(lives);
+    return { templates: out.map(round4), photo: photo, real: round2(real), live: round2(live), consistency: round2(minSelf), ok: real >= R.antispoofMin && live >= R.livenessMin };
+  }
+
+}
+
+// =====================================================================
+//  TEST SCAN for the admin: one liveness-checked capture, nothing recorded.
+// =====================================================================
+export async function testCapture(video, canvas, rules, onPrompt) {
+  const s = new Scanner(video, canvas, { rules: rules, onPrompt: onPrompt });
+  await s.start();
+  try {
+    await s.waitForPerson();
+    return await s.attempt();
+  } finally {
+    s.stop();
+  }
+}
+
+export const MESSAGES = MSG;
+export { sleep };

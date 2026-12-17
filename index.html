@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Crystal Attendance</title>
+<meta name="description" content="Crystal Packaging face recognition attendance">
+<meta name="theme-color" content="#0f2a5c">
+<meta name="color-scheme" content="light dark">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Attendance">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Noto+Sans+Tamil:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="app.css">
+<script>
+  // apply the saved light / dark choice before the first paint
+  try { const t = localStorage.getItem('cp-att-theme'); if (t === 'light' || t === 'dark') document.documentElement.setAttribute('data-theme', t); } catch (e) {}
+</script>
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-dash" viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="3.5"/><path d="M2.5 20c.6-3.6 3.2-5.5 6.5-5.5s5.9 1.9 6.5 5.5"/><circle cx="17" cy="9" r="2.6"/><path d="M16.5 14.6c2.7.2 4.4 1.9 5 5.4"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M4 20V4"/><path d="M4 20h16"/><rect x="7" y="11" width="3" height="6" rx=".8"/><rect x="12" y="7" width="3" height="10" rx=".8"/><rect x="17" y="13" width="3" height="4" rx=".8"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="19" cy="12" r="1.6"/></symbol>
+    <symbol id="i-face" viewBox="0 0 24 24"><path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/><circle cx="9.5" cy="10" r=".8"/><circle cx="14.5" cy="10" r=".8"/><path d="M9.5 15c1.4 1.2 3.6 1.2 5 0"/></symbol>
+    <symbol id="i-camera" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13.5" r="3.5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 3.5l9.5 16.5h-19z"/><path d="M12 10v4.5M12 17.5v.1"/></symbol>
+    <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
+    <symbol id="i-next" viewBox="0 0 24 24"><path d="M9 5l7 7-7 7"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="M16 16l4.5 4.5"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7 10.5l5 5 5-5M5 20h14"/></symbol>
+    <symbol id="i-table" viewBox="0 0 24 24"><rect x="3.5" y="4.5" width="17" height="15" rx="1.5"/><path d="M3.5 9.5h17M3.5 14.5h17M9.5 4.5v15"/></symbol>
+    <symbol id="i-file" viewBox="0 0 24 24"><path d="M14 3.5H7a1.5 1.5 0 0 0-1.5 1.5v14A1.5 1.5 0 0 0 7 20.5h10a1.5 1.5 0 0 0 1.5-1.5V8z"/><path d="M14 3.5V8h4.5M9 13h6M9 16.5h4"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.5 7h15M10 7V4.5h4V7M6.5 7l1 13h9l1-13"/></symbol>
+    <symbol id="i-user" viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21c.8-4.2 4-6.5 8-6.5s7.2 2.3 8 6.5"/></symbol>
+    <symbol id="i-logout" viewBox="0 0 24 24"><path d="M14 4h4a1.5 1.5 0 0 1 1.5 1.5v13A1.5 1.5 0 0 1 18 20h-4"/><path d="M10 16l-4-4 4-4M6 12h10"/></symbol>
+    <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.3 5.3l1.4 1.4M17.3 17.3l1.4 1.4M5.3 18.7l1.4-1.4M17.3 6.7l1.4-1.4"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.6 1.6 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.6 1.6 0 0 0-1.8-.3 1.6 1.6 0 0 0-1 1.5v.2a2 2 0 1 1-4 0v-.1a1.6 1.6 0 0 0-1-1.5 1.6 1.6 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.6 1.6 0 0 0 .3-1.8 1.6 1.6 0 0 0-1.5-1h-.2a2 2 0 1 1 0-4h.1a1.6 1.6 0 0 0 1.5-1 1.6 1.6 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.6 1.6 0 0 0 1.8.3h.1a1.6 1.6 0 0 0 1-1.5v-.2a2 2 0 1 1 4 0v.1a1.6 1.6 0 0 0 1 1.5 1.6 1.6 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.6 1.6 0 0 0-.3 1.8v.1a1.6 1.6 0 0 0 1.5 1h.2a2 2 0 1 1 0 4h-.1a1.6 1.6 0 0 0-1.5 1z"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7.5 3v5.5c0 4.6-3.2 8.3-7.5 9.5-4.3-1.2-7.5-4.9-7.5-9.5V6z"/><path d="M9 12l2.2 2.2L15.5 10"/></symbol>
+    <symbol id="i-cal" viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="15.5" rx="1.5"/><path d="M3.5 10h17M8 3v4M16 3v4"/></symbol>
+    <symbol id="i-leave" viewBox="0 0 24 24"><path d="M3 17l7-1 4-9 2 .5-1.5 8.5 5.5-1 1 2-12 3z"/><path d="M3 21h18"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6.5" y="2.5" width="11" height="19" rx="2"/><path d="M11 18.5h2"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.5-4.5L4 8"/><path d="M4 4v4h4M4 13a8 8 0 0 0 14.5 4.5L20 16"/><path d="M20 20v-4h-4"/></symbol>
+    <symbol id="i-info" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 11v5.5M12 7.5v.1"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect x="5" y="10.5" width="14" height="10" rx="1.5"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/></symbol>
+    <symbol id="i-hand" viewBox="0 0 24 24"><path d="M8 13V5.5a1.5 1.5 0 0 1 3 0V12M11 11V4a1.5 1.5 0 0 1 3 0v7M14 11V5.5a1.5 1.5 0 0 1 3 0V14"/><path d="M17 9.5a1.5 1.5 0 0 1 3 0V15a6 6 0 0 1-6 6h-1.5a6 6 0 0 1-5-2.7L4.6 14a1.6 1.6 0 0 1 2.6-1.9L8 13"/></symbol>
+    <symbol id="i-flip" viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><path d="M9 13.5a3 3 0 0 1 5.2-2M15 13.5a3 3 0 0 1-5.2 2"/><path d="M14.5 9.5v2h-2M9.5 17.5v-2h2"/></symbol>
+    <symbol id="i-expand" viewBox="0 0 24 24"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></symbol>
+  </defs>
+</svg>
+
+<!-- start-up -->
+<div id="boot" class="boot">
+  <div class="boot-logo logo-full" role="img" aria-label="Crystal Packaging"></div>
+  <div class="spin" aria-hidden="true"></div>
+  <p id="bootMsg">Starting…</p>
+</div>
+
+<!-- one-time: which server -->
+<section id="scr-setup" class="screen center-screen" hidden>
+  <div class="panel narrow">
+    <div class="logo-full panel-logo" role="img" aria-label="Crystal Packaging"></div>
+    <h1>Connect to the attendance server</h1>
+    <p class="muted">Paste the Web app URL from Apps Script (Deploy → Manage deployments). It ends with <b>/exec</b>. You need to do this once on each phone, unless it is already written in <code>config.js</code>.</p>
+    <label class="field"><span>Web app URL</span><input id="setupUrl" type="url" inputmode="url" autocomplete="off" placeholder="https://script.google.com/macros/s/…/exec"></label>
+    <p id="setupMsg" class="msg" role="status"></p>
+    <button id="setupBtn" class="btn primary block" type="button">Connect</button>
+  </div>
+</section>
+
+<!-- login -->
+<section id="scr-login" class="screen center-screen" hidden>
+  <button class="themebtn corner" type="button" data-act="theme" aria-label="Light or dark"><svg><use href="#i-moon"/></svg></button>
+  <form id="loginForm" class="panel narrow" autocomplete="on">
+    <div class="logo-full panel-logo" role="img" aria-label="Crystal Packaging"></div>
+    <h1>Attendance admin</h1>
+    <p class="muted">Admin and supervisor login. Workers do not log in: they use the face scanner.</p>
+    <label class="field"><span>Username</span><input id="lgUser" name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label class="field"><span>Password</span><input id="lgPass" name="password" type="password" autocomplete="current-password" required></label>
+    <p id="lgMsg" class="msg" role="status"></p>
+    <button class="btn primary block" type="submit">Log in</button>
+    <button id="lgKiosk" class="btn ghost block" type="button" hidden><svg><use href="#i-face"/></svg> Back to the face scanner</button>
+  </form>
+</section>
+
+<!-- full-screen face scanner (factory entrance) -->
+<section id="scr-kiosk" class="screen kiosk" hidden>
+  <video id="kVideo" class="k-video mirror" playsinline muted></video>
+  <canvas id="kCanvas" class="k-canvas mirror"></canvas>
+  <div class="k-shade" aria-hidden="true"><div class="k-ring" id="kRing"></div></div>
+  <header class="k-top">
+    <div class="k-brand"><span class="logo-chip"><i></i></span><div><b id="kCompany">Crystal Packaging</b><small id="kDevice">Scanner</small></div></div>
+    <div class="k-clock"><b id="kTime">--:--</b><small id="kDate"></small></div>
+  </header>
+  <div class="k-mode" id="kMode">Auto · In / Out</div>
+  <div class="k-prompt" id="kPrompt" aria-live="polite"><b id="kEn">Starting camera…</b><span id="kTa" lang="ta"></span></div>
+  <footer class="k-foot">
+    <button class="k-btn" type="button" data-act="kManual"><svg><use href="#i-hand"/></svg><span>Manual entry<small lang="ta">கைமுறை பதிவு</small></span></button>
+    <button class="k-btn icon" type="button" data-act="kFull" aria-label="Full screen"><svg><use href="#i-expand"/></svg></button>
+    <button class="k-btn icon" type="button" data-act="kAdmin" aria-label="Admin"><svg><use href="#i-gear"/></svg></button>
+  </footer>
+  <div class="k-load" id="kLoad"><div class="spin light"></div><p id="kLoadMsg">Loading face engine…</p></div>
+  <div class="k-result" id="kResult" hidden>
+    <div class="kr-card">
+      <div class="kr-icon"><svg id="krIcon"><use href="#i-check"/></svg></div>
+      <img id="krPhoto" class="kr-photo" alt="" hidden>
+      <h2 id="krName"></h2>
+      <p id="krSub" class="kr-sub"></p>
+      <div class="kr-action"><b id="krAction"></b><span id="krActionTa" lang="ta"></span></div>
+      <div class="kr-time" id="krTime"></div>
+      <p id="krExtra" class="kr-extra"></p>
+      <div class="kr-btns">
+        <button id="krUndo" class="btn outline-light" type="button" data-act="kUndo" hidden>Not me? <span lang="ta">நான் இல்லை</span></button>
+        <button id="krManual" class="btn outline-light" type="button" data-act="kManual" hidden>Manual entry</button>
+      </div>
+    </div>
+    <div class="kr-bar"><i id="krBar"></i></div>
+  </div>
+</section>
+
+<!-- admin app -->
+<section id="scr-app" class="screen app" hidden>
+  <header class="topbar">
+    <button class="iconbtn" type="button" data-act="back" id="backBtn" aria-label="Back" hidden><svg><use href="#i-back"/></svg></button>
+    <span class="logo-chip"><i></i></span>
+    <div class="tb-title"><b id="tbTitle">Dashboard</b><small id="tbSub">Crystal Packaging</small></div>
+    <button class="iconbtn" type="button" data-act="theme" aria-label="Light or dark"><svg><use href="#i-moon"/></svg></button>
+    <button class="avatar" type="button" data-act="me" id="meBtn" aria-label="Account">--</button>
+  </header>
+  <main id="view" class="view" tabindex="-1"></main>
+  <nav class="tabbar" id="tabbar" aria-label="Sections"></nav>
+</section>
+
+<!-- camera screen for face registration and test scans -->
+<section id="scr-cam" class="screen cam" hidden>
+  <video id="cVideo" class="k-video mirror" playsinline muted></video>
+  <canvas id="cCanvas" class="k-canvas mirror"></canvas>
+  <div class="k-shade" aria-hidden="true"><div class="k-ring" id="cRing"></div></div>
+  <header class="c-top">
+    <button class="iconbtn light" type="button" data-act="camClose" aria-label="Close"><svg><use href="#i-x"/></svg></button>
+    <div class="c-title"><b id="cTitle">Register face</b><small id="cSub"></small></div>
+    <button class="iconbtn light" type="button" data-act="camFlip" id="cFlip" aria-label="Switch camera"><svg><use href="#i-flip"/></svg></button>
+  </header>
+  <div class="c-steps" id="cSteps"></div>
+  <div class="k-prompt" id="cPrompt" aria-live="polite"><b id="cEn">Starting camera…</b><span id="cTa" lang="ta"></span></div>
+  <footer class="c-foot"><button class="btn outline-light" type="button" data-act="camSkip" id="cSkip" hidden>Skip side views</button></footer>
+  <div class="k-load" id="cLoad"><div class="spin light"></div><p id="cLoadMsg">Loading face engine…</p></div>
+</section>
+
+<!-- bottom sheet / dialog -->
+<div id="sheet" class="sheet" hidden>
+  <div class="sheet-bg" data-act="sheetClose"></div>
+  <div class="sheet-card" role="dialog" aria-modal="true" aria-labelledby="sheetTitle">
+    <div class="sheet-head"><b id="sheetTitle"></b><button class="iconbtn" type="button" data-act="sheetClose" aria-label="Close"><svg><use href="#i-x"/></svg></button></div>
+    <div id="sheetBody" class="sheet-body"></div>
+  </div>
+</div>
+<div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+</body>
+</html>
