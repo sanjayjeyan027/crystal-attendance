@@ -7,7 +7,7 @@
 // =====================================================================
 import * as FX from './face.js';
 
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 const LS = { api: 'cp-att-api', ses: 'cp-att-session', dev: 'cp-att-device', theme: 'cp-att-theme', last: 'cp-att-last' };
 const IST = 'Asia/Kolkata';
 
@@ -172,10 +172,41 @@ async function boot() {
   window.addEventListener('popstate', onPop);
   $('#loginForm').addEventListener('submit', onLogin);
   $('#setupBtn').addEventListener('click', onSetup);
+  if (await linkSetup()) return;
   if (!apiUrl()) return showSetup();
   if (S.dev) return startKiosk();
   if (S.ses && S.ses.exp > Date.now()) return openApp();
   showLogin();
+}
+
+// Server address from what was pasted or opened: the full /exec URL, the owner's private
+// setup link (app link + "#s=<deployment id>"), or the deployment id alone. '' = not valid.
+function serverFrom(text) {
+  let t = String(text || '').trim();
+  try { t = decodeURIComponent(t); } catch (e) { /* keep as typed */ }
+  let m = t.match(/^https:\/\/script\.google\.com\/macros\/s\/([A-Za-z0-9_-]{20,})\/exec\/?$/);
+  if (!m) m = t.match(/[#&]s=([A-Za-z0-9_-]{20,})\s*$/) || t.match(/^([A-Za-z0-9_-]{40,})$/);
+  if (!m) { const u = t.match(/[#&]server=(https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec)\s*$/); if (u) return u[1]; }
+  return m ? 'https://script.google.com/macros/s/' + m[1] + '/exec' : '';
+}
+
+// Private setup link: https://<app>/#s=<deployment id>. Opening it connects this phone
+// once; the "#..." part never reaches GitHub (browsers do not send it), so the server
+// address is not in the public app files. Returns true when it took over the start.
+async function linkSetup() {
+  if (!/[#&](s|server)=/.test(location.hash)) return false;
+  const url = serverFrom(location.hash);
+  history.replaceState(null, '', location.pathname + location.search); // hide it from the address bar
+  if (!url || (window.CP_CONFIG && window.CP_CONFIG.API_URL)) return false;
+  const had = store.get(LS.api);
+  if (url === had) return false;                       // already connected to this server
+  if (S.dev) return false;                             // a scanner phone never switches server from a link
+  if (had && !confirm('This link connects the phone to a different attendance server. You will need to log in again. Continue?')) return false;
+  if (had) { S.ses = null; store.set(LS.ses, null); }
+  showSetup();
+  $('#setupUrl').value = url;
+  await onSetup();
+  return true;
 }
 
 function showSetup(msg) {
@@ -184,10 +215,11 @@ function showSetup(msg) {
   $('#setupMsg').textContent = msg || '';
 }
 async function onSetup() {
-  const url = $('#setupUrl').value.trim();
+  const url = serverFrom($('#setupUrl').value);
   const m = $('#setupMsg');
   m.className = 'msg';
-  if (!/^https:\/\/script\.google\.com\/macros\/s\/[A-Za-z0-9_-]{20,}\/exec$/.test(url)) { m.textContent = 'That is not an Apps Script Web app URL. It looks like https://script.google.com/macros/s/AKfy…/exec'; return; }
+  if (!url) { m.textContent = 'That is not the setup link. Ask the owner for the attendance setup link and paste the whole link here.'; return; }
+  $('#setupUrl').value = url;
   const btn = $('#setupBtn');
   busy(btn, true, 'Checking…');
   store.set(LS.api, url);
