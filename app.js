@@ -7,8 +7,8 @@
 // =====================================================================
 import * as FX from './face.js';
 
-const APP_VERSION = '1.0.1';
-const LS = { api: 'cp-att-api', ses: 'cp-att-session', dev: 'cp-att-device', theme: 'cp-att-theme', last: 'cp-att-last' };
+const APP_VERSION = '1.0.2';
+const LS = { api: 'cp-att-api', ses: 'cp-att-session', dev: 'cp-att-device', theme: 'cp-att-theme', last: 'cp-att-last', cam: 'cp-att-camera' };
 const IST = 'Asia/Kolkata';
 
 // ------------------------------------------------------------- helpers
@@ -21,6 +21,12 @@ const store = {
   set(k, v) { try { if (v === null || v === undefined) localStorage.removeItem(k); else localStorage.setItem(k, JSON.stringify(v)); } catch (e) { /* private mode */ } },
 };
 const ic = id => `<svg><use href="#i-${id}"/></svg>`;
+// Camera this phone uses to scan and register faces: 'environment' = back camera (the supervisor
+// points the phone at the worker, the default) or 'user' = front camera (phone on a stand).
+// One choice per phone, shared by the scanner, Register face and Test recognition.
+const camFacing = () => (store.get(LS.cam) === 'user' ? 'user' : 'environment');
+const otherFacing = f => (f === 'user' ? 'environment' : 'user');
+function mirrorFor(facing, ...els) { els.forEach(el => el.classList.toggle('mirror', facing === 'user')); }
 const initials = n => String(n || '?').replace(/^'/, '').split(/\s+/).filter(Boolean).slice(0, 2).map(w => w[0]).join('').toUpperCase() || '?';
 
 let clockOffset = 0; // server time - phone time (display only; records always use server time)
@@ -637,7 +643,7 @@ function camOpen(title, sub) {
   $('#cLoadMsg').textContent = 'Loading face engine…';
   $('#cEn').textContent = 'Starting camera…';
   $('#cTa').textContent = '';
-  history.pushState({ cam: 1 }, '');
+  if (!(history.state && history.state.cam)) history.pushState({ cam: 1 }, '');
 }
 function camPrompt(p) { $('#cEn').textContent = p.en; $('#cTa').textContent = p.ta || ''; }
 function camDone() { show('app'); CAM.close = null; if (history.state && history.state.cam) silentBack(); }
@@ -657,7 +663,7 @@ async function enrollFlow(id) {
     if (!ok) return;
   }
   if (!S.lists) await loadLists();
-  let facing = 'user';
+  let facing = camFacing();
   for (;;) {
     camOpen('Register face', e.name + ' · ' + e.id);
     const en = new FX.Enroller($('#cVideo'), $('#cCanvas'), {
@@ -668,8 +674,7 @@ async function enrollFlow(id) {
         if ((st.key === 'left' || st.key === 'other') && !enrollFlow.t) enrollFlow.t = setTimeout(() => { $('#cSkip').hidden = false; }, 12000);
       },
     });
-    $('#cVideo').classList.toggle('mirror', facing === 'user');
-    $('#cCanvas').classList.toggle('mirror', facing === 'user');
+    mirrorFor(facing, $('#cVideo'), $('#cCanvas'));
     let stopped = false;
     let flip = false;
     CAM.close = () => { stopped = true; en.stop(); camDone(); };
@@ -683,7 +688,7 @@ async function enrollFlow(id) {
     } catch (err) {
       clearTimeout(enrollFlow.t); enrollFlow.t = 0;
       en.stop();
-      if (flip) { facing = facing === 'user' ? 'environment' : 'user'; continue; }
+      if (flip) { facing = otherFacing(facing); store.set(LS.cam, facing); continue; }
       if (stopped || err.code === 'STOPPED') return;
       camDone();
       return toast(err.code === 'RETRY' ? 'No blink seen. Try again in good light.' : err.message, 'bad');
@@ -717,26 +722,33 @@ async function saveEnroll(e, res, force, forceReason) {
 
 ACT.testFace = async () => {
   if (!S.lists) await loadLists();
-  camOpen('Test recognition', 'Nothing is recorded');
-  let stopped = false;
-  const sc = new FX.Scanner($('#cVideo'), $('#cCanvas'), { rules: S.lists.rules, onPrompt: camPrompt });
-  CAM.close = () => { stopped = true; sc.stop(); camDone(); };
-  try {
-    await sc.start();
-    $('#cLoad').hidden = true;
-    await sc.waitForPerson();
-    const cap = await sc.attempt();
-    sc.stop();
-    camDone();
-    const r = await api('verifyFace', { model: FX.MODEL, embedding: cap.embedding });
-    openSheet('Test result', `${r.match ? `<div class="note">${ic('check')} Recognised as <b>${esc(r.match.name)}</b> (${esc(r.match.id)})</div>` : '<div class="note bad">Not recognised (no one above the match line, or two people too close).</div>'}
-      <p class="small muted">Match line ${esc(r.threshold)}, margin ${esc(r.margin)} · anti-spoof ${esc(cap.liveness.real)} · liveness ${esc(cap.liveness.live)} · ${esc(cap.liveness.challenge)}</p>
-      <ul class="list">${r.ranked.map(x => `<li class="li"><div class="grow"><b>${esc(x.name)}</b><small>${esc(x.id)}</small></div><div class="end"><b>${esc(x.score)}</b></div></li>`).join('')}</ul>`);
-  } catch (err) {
-    sc.stop();
-    if (stopped || err.code === 'STOPPED') return;
-    camDone();
-    toast(err.code === 'RETRY' ? retryText(err.key).en : err.message, 'bad');
+  let facing = camFacing();
+  for (;;) {
+    camOpen('Test recognition', 'Nothing is recorded');
+    let stopped = false, flip = false;
+    const sc = new FX.Scanner($('#cVideo'), $('#cCanvas'), { rules: S.lists.rules, onPrompt: camPrompt, facing: facing });
+    mirrorFor(facing, $('#cVideo'), $('#cCanvas'));
+    CAM.close = () => { stopped = true; sc.stop(); camDone(); };
+    ACT.camFlip = () => { flip = true; sc.stop(); };
+    try {
+      await sc.start();
+      $('#cLoad').hidden = true;
+      await sc.waitForPerson();
+      const cap = await sc.attempt();
+      sc.stop();
+      camDone();
+      const r = await api('verifyFace', { model: FX.MODEL, embedding: cap.embedding });
+      openSheet('Test result', `${r.match ? `<div class="note">${ic('check')} Recognised as <b>${esc(r.match.name)}</b> (${esc(r.match.id)})</div>` : '<div class="note bad">Not recognised (no one above the match line, or two people too close).</div>'}
+        <p class="small muted">Match line ${esc(r.threshold)}, margin ${esc(r.margin)} · anti-spoof ${esc(cap.liveness.real)} · liveness ${esc(cap.liveness.live)} · ${esc(cap.liveness.challenge)}</p>
+        <ul class="list">${r.ranked.map(x => `<li class="li"><div class="grow"><b>${esc(x.name)}</b><small>${esc(x.id)}</small></div><div class="end"><b>${esc(x.score)}</b></div></li>`).join('')}</ul>`);
+      return;
+    } catch (err) {
+      sc.stop();
+      if (flip) { facing = otherFacing(facing); store.set(LS.cam, facing); continue; }
+      if (stopped || err.code === 'STOPPED') return;
+      camDone();
+      return toast(err.code === 'RETRY' ? retryText(err.key).en : err.message, 'bad');
+    }
   }
 };
 
@@ -1049,7 +1061,7 @@ ACT.expHist = async el => {
 // =====================================================================
 //  FULL-SCREEN FACE SCANNER (kiosk)
 // =====================================================================
-const K = { running: false, scanner: null, rules: null, clock: null, wake: null, last: null, pause: false, initAt: 0, resultEnd: null };
+const K = { running: false, scanner: null, rules: null, clock: null, wake: null, last: null, pause: false, initAt: 0, resultEnd: null, gen: 0, facing: 'environment', enrolled: '' };
 
 const RES = {
   in: ['CHECK-IN', 'வருகை பதிவு', '', 'check'],
@@ -1080,6 +1092,7 @@ function retryText(key) { const x = RETRY[key] || ['Try again', 'மீண்ட
 
 async function startKiosk() {
   show('kiosk');
+  const gen = ++K.gen; // a camera switch restarts the scanner; an older loop must stop
   K.running = true;
   K.pause = false;
   $('#kLoad').hidden = false;
@@ -1092,17 +1105,34 @@ async function startKiosk() {
   try {
     await kioskInit();
     await FX.loadEngine(m => { $('#kLoadMsg').textContent = m; });
+    if (gen !== K.gen) return;
     $('#kLoadMsg').textContent = 'Starting camera…';
-    K.scanner = new FX.Scanner($('#kVideo'), $('#kCanvas'), { rules: K.rules, onPrompt: kPrompt });
+    K.facing = camFacing();
+    mirrorFor(K.facing, $('#kVideo'), $('#kCanvas'));
+    kDeviceLine();
+    K.scanner = new FX.Scanner($('#kVideo'), $('#kCanvas'), { rules: K.rules, onPrompt: kPrompt, facing: K.facing });
     await K.scanner.start();
+    if (gen !== K.gen) return;
     $('#kLoad').hidden = true;
-    kioskLoop();
+    kioskLoop(gen, K.scanner);
   } catch (e) {
     if (e.code === 'DEVICE') { S.dev = null; store.set(LS.dev, null); return showLogin(e.message + '. Log in as admin to register it again.'); }
     $('#kLoadMsg').innerHTML = esc(e.message) + '<br><br><button class="btn outline-light" type="button" data-act="kRetry">Try again</button> <button class="btn outline-light" type="button" data-act="kAdmin">Admin</button>';
   }
 }
 ACT.kRetry = () => { stopKiosk(); startKiosk(); };
+// Back camera (supervisor holds the phone) <-> front camera (phone on a stand). Remembered on this phone.
+ACT.kFlip = () => {
+  if (K.resultDone) K.resultDone();
+  store.set(LS.cam, otherFacing(camFacing()));
+  stopKiosk();
+  startKiosk();
+};
+function kDeviceLine() {
+  $('#kDevice').textContent = [S.dev && S.dev.name, K.enrolled].filter(Boolean).join(' · ');
+  $('#kCamTx').textContent = K.facing === 'user' ? 'Front' : 'Back';
+  $('#kFlip').setAttribute('aria-label', (K.facing === 'user' ? 'Front' : 'Back') + ' camera. Tap to switch camera');
+}
 async function kioskInit() {
   const r = await api('kioskInit');
   K.rules = r.rules;
@@ -1110,7 +1140,8 @@ async function kioskInit() {
   S.dev = Object.assign(S.dev, { name: r.device.name, mode: r.device.mode });
   store.set(LS.dev, S.dev);
   $('#kCompany').textContent = r.company;
-  $('#kDevice').textContent = r.device.name + ' · ' + r.enrolled + ' faces';
+  K.enrolled = r.enrolled + ' faces';
+  kDeviceLine();
   $('#kMode').textContent = r.device.mode === 'Auto' ? 'Check-in / Check-out · வருகை / வெளியேறுதல்' : r.device.mode === 'Check-in only' ? 'Check-in only · வருகை மட்டும்' : 'Check-out only · வெளியேறுதல் மட்டும்';
   if (r.model !== FX.MODEL) throw new ApiError('MODEL', 'Server face model "' + r.model + '" does not match this app. Update the app files or Code.gs.');
   if (K.scanner) K.scanner.rules = r.rules;
@@ -1140,21 +1171,22 @@ function kPrompt(p, warn) {
   ring.className = 'k-ring ' + ({ hold: 'wait', blink: 'wait', turn: 'wait', back: 'wait', checking: 'go' }[p.key] || (warn ? 'bad' : ''));
 }
 
-async function kioskLoop() {
-  while (K.running) {
+async function kioskLoop(gen, sc) {
+  while (K.running && gen === K.gen) {
     if (K.pause || document.visibilityState !== 'visible') { await sleep(400); continue; }
     try {
       if (Date.now() - K.initAt > 20 * 60000) { try { await kioskInit(); } catch (e) { if (e.code === 'DEVICE') throw e; } }
-      await K.scanner.waitForPerson();
+      await sc.waitForPerson();
       if (K.pause) continue;
-      const cap = await K.scanner.attempt();
+      const cap = await sc.attempt();
       if (K.pause) continue;
       kPrompt({ key: 'checking', en: 'Checking…', ta: 'சரிபார்க்கிறது…' });
       const res = await scanSend(cap);
       await showResult(res);
-      await K.scanner.waitForClear(5000);
+      if (gen !== K.gen) break;
+      await sc.waitForClear(5000);
     } catch (e) {
-      if (!K.running || e.code === 'STOPPED') break;
+      if (!K.running || gen !== K.gen || e.code === 'STOPPED') break;
       if (e.code === 'RETRY') {
         if (e.key === 'noface') continue;
         kPrompt(retryText(e.key), true);

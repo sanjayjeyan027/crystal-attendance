@@ -330,14 +330,16 @@ export class Scanner {
     this.video = video; this.canvas = canvas;
     this.rules = opts.rules || { challenge: 'blink', antispoofMin: 0.6, livenessMin: 0.6 };
     this.onPrompt = opts.onPrompt || (() => {});
+    this.facing = opts.facing || 'user'; // 'environment' = back camera, the supervisor points the phone at the worker
     this.src = null;
     this.busy = false;
+    this.lastEmb = null; // face of the last completed scan (waitForClear)
   }
 
   async start() {
     await loadEngine();
-    await openCamera(this.video, 'user');
-    this.src = new FrameSource(this.video, this.canvas, true);
+    await openCamera(this.video, this.facing);
+    this.src = new FrameSource(this.video, this.canvas, this.facing === 'user');
   }
 
   stop() {
@@ -361,13 +363,22 @@ export class Scanner {
     }
   }
 
-  // Waits until the face has left (or a few seconds passed) so one person is not scanned twice in a row.
+  // Waits until the face has left, or a DIFFERENT person is in front (a queue, with the
+  // supervisor moving the phone to the next worker), or a few seconds passed, so one
+  // person is not scanned twice in a row.
   async waitForClear(maxMs) {
     const t0 = now();
-    let gone = 0;
+    let gone = 0, n = 0;
     while (now() - t0 < (maxMs || 6000)) {
-      const fr = await this.src.frame(false);
-      if (!fr.faces.length) { if (!gone) gone = fr.t; if (fr.t - gone > 700) return; } else gone = 0;
+      const full = !!this.lastEmb && n++ % 3 === 2; // every third frame: whose face is it?
+      const fr = await this.src.frame(full);
+      if (!fr.faces.length) { if (!gone) gone = fr.t; if (fr.t - gone > 700) return; continue; }
+      gone = 0;
+      if (full) {
+        const [f] = pickFace(fr);
+        // different people score below 0.35 (calibration: p99 0.30); the same person in the same minute far above
+        if (f && f.emb && similarity(this.lastEmb, f.emb) < 0.35) return;
+      }
     }
   }
 
@@ -448,6 +459,7 @@ export class Scanner {
     const L = { real: round2(avg(reals)), live: round2(avg(lives)), challenge: need.length ? done.join('+') : 'none', passed: need.length > 0 && done.length === need.length, consistency: round2(consistency), frames: embs.length + 1 };
     if (L.real < R.antispoofMin) throw retry('spoof', L);
     if (L.live < R.livenessMin) throw retry('notlive', L);
+    this.lastEmb = embedding;
     return { embedding: round4(embedding), liveness: L, ms: Math.round(now() - t0) };
   }
 }
@@ -546,8 +558,8 @@ export class Enroller {
 // =====================================================================
 //  TEST SCAN for the admin: one liveness-checked capture, nothing recorded.
 // =====================================================================
-export async function testCapture(video, canvas, rules, onPrompt) {
-  const s = new Scanner(video, canvas, { rules: rules, onPrompt: onPrompt });
+export async function testCapture(video, canvas, rules, onPrompt, facing) {
+  const s = new Scanner(video, canvas, { rules: rules, onPrompt: onPrompt, facing: facing });
   await s.start();
   try {
     await s.waitForPerson();

@@ -312,9 +312,10 @@ td.c .H, td.c .WO, td.c .NY { background: var(--grey-soft); color: var(--muted);
 .k-top, .c-top { position: absolute; top: 0; left: 0; right: 0; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: calc(12px + env(safe-area-inset-top)) 16px 12px; background: linear-gradient(rgba(2, 8, 23, .85), rgba(2, 8, 23, 0)); }
 .k-brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .k-brand b { display: block; font-size: 17px; white-space: nowrap; }
-.k-brand small { display: block; font-size: 12.5px; opacity: .8; }
+.k-brand > div { min-width: 0; }
+.k-brand small { display: block; font-size: 12.5px; opacity: .8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .k-clock { text-align: right; }
-.k-clock b { display: block; font-size: 30px; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
+.k-clock b { display: block; white-space: nowrap; font-size: 30px; line-height: 1; font-variant-numeric: tabular-nums; letter-spacing: -.02em; }
 .k-clock small { display: block; font-size: 12.5px; opacity: .85; margin-top: 3px; }
 .k-mode { position: absolute; top: calc(78px + env(safe-area-inset-top)); left: 50%; transform: translateX(-50%); background: rgba(255, 255, 255, .14); border: 1px solid rgba(255, 255, 255, .3); padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 700; backdrop-filter: blur(6px); white-space: nowrap; }
 .k-prompt { position: absolute; left: 16px; right: 16px; bottom: calc(96px + env(safe-area-inset-bottom)); text-align: center; background: rgba(2, 8, 23, .62); border: 1px solid rgba(255, 255, 255, .16); border-radius: 18px; padding: 14px 16px; backdrop-filter: blur(8px); }
@@ -326,6 +327,10 @@ td.c .H, td.c .WO, td.c .NY { background: var(--grey-soft); color: var(--muted);
 .k-btn small { display: block; font-size: 12px; opacity: .85; font-weight: 600; }
 .k-btn.icon { padding: 0; width: 54px; justify-content: center; }
 .k-btn svg { width: 24px; height: 24px; }
+.k-btn.k-cam { flex-direction: column; gap: 1px; }
+.k-btn.k-cam small { font-size: 10.5px; line-height: 1; opacity: .9; }
+@media (display-mode: standalone), (display-mode: fullscreen) { .k-full { display: none; } } /* installed app is already full screen */
+@media (max-width: 390px) { .k-foot { gap: 8px; padding-left: 10px; padding-right: 10px; } .k-btn { padding: 8px 12px; gap: 8px; } .k-btn.icon { width: 50px; } .k-btn.k-cam { gap: 1px; } .k-clock b { font-size: 25px; } .k-brand b { font-size: 16px; } }
 .k-load { position: absolute; inset: 0; z-index: 6; display: grid; place-content: center; justify-items: center; gap: 14px; background: #020817; text-align: center; padding: 24px; }
 .k-load p { max-width: 320px; opacity: .9; }
 .c-title { flex: 1; text-align: center; min-width: 0; }
