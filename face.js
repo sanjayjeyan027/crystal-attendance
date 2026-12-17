@@ -1,7 +1,8 @@
 // =====================================================================
 //  Crystal Packaging - face engine (runs on the phone, in the browser)
 //  Human 3.3.6 (MIT licence, github.com/vladmandic/human) on TensorFlow.js:
-//    blazeface   finds faces             facemesh  468 points (blink, head turn, alignment)
+//    blazeface   finds faces             facemesh  468 points (head turn, alignment)
+//    iris        eye model: follows the eyelids, used only while waiting for a blink
 //    antispoof   photo / screen check    liveness  live-person check
 //  Recognition: InsightFace "mobilenet-swish" (ArcFace-type, 512 numbers; TFJS port,
 //  MIT licence, github.com/vladmandic/insightface). The face is first ALIGNED to the
@@ -33,7 +34,7 @@ const CFG = {
     detector: { rotation: true, maxDetected: 2, minConfidence: 0.45, skipFrames: 0, skipTime: 0, return: false },
     mesh: { enabled: true },
     attention: { enabled: false },
-    iris: { enabled: false },
+    iris: { enabled: true },    // loaded at start; switched on only for EYES frames (below)
     emotion: { enabled: false },
     description: { enabled: false },
     antispoof: { enabled: true, skipFrames: 0, skipTime: 0 },
@@ -42,25 +43,32 @@ const CFG = {
   body: { enabled: false }, hand: { enabled: false }, object: { enabled: false },
   gesture: { enabled: false }, segmentation: { enabled: false },
 };
-// LIGHT frames (tracking, blink, head turn) skip anti-spoof, liveness and the descriptor.
-const LIGHT = { face: { antispoof: { enabled: false }, liveness: { enabled: false } } };
-const FULL = { face: { antispoof: { enabled: true }, liveness: { enabled: true } } };
+// Human keeps every per-call setting for the next call, so each frame type sets all three.
+// LIGHT frames (tracking, head turn) skip the eye model, anti-spoof, liveness and the descriptor.
+// FULL frames (recognition) never use the eye model: it moves the eye-corner points that line the
+// face up for recognition, and the registered templates were made without it.
+// EYES frames (only while waiting for a blink) add the eye model.
+const LIGHT = { face: { iris: { enabled: false }, antispoof: { enabled: false }, liveness: { enabled: false } } };
+const FULL = { face: { iris: { enabled: false }, antispoof: { enabled: true }, liveness: { enabled: true } } };
+const EYES = { face: { iris: { enabled: true }, antispoof: { enabled: false }, liveness: { enabled: false } } };
 
 const T = {
   minFacePx: 150,       // face box must be at least this many camera pixels wide
   minFaceFrac: 0.2,     // ... and this share of the picture width
   frontYaw: 0.17,       // |yaw| below this = looking at the camera
   turnYaw: 0.3,         // |yaw| above this = head turned (about 17 degrees)
+  blinkYaw: 0.3,        // eyes are only measured for the blink when |yaw| is below this
   sideMax: 0.6,         // registration side views: not more than this
   maxJump: 0.22,        // face centre may not jump more than this between frames (no swapping)
-  attemptMs: 12000,
-  challengeMs: 7000,
+  attemptMs: 12000,     // part A (straight-on frames)
+  challengeMs: 8000,    // blink / head turn, counted on its own
+  afterMs: 5000,        // part C (one more straight-on frame)
 };
 
 let human = null;
 let arc = null;
 // live diagnostics (frames seen, why the last frame was not used) for the test screens
-export const STATS = { frames: 0, faces: 0, why: '', yaw: 0, real: null, live: null, emb: false, ms: 0 };
+export const STATS = { frames: 0, faces: 0, why: '', yaw: 0, real: null, live: null, emb: false, ms: 0, eye: null };
 let loading = null;
 
 export async function loadEngine(progress) {
@@ -70,7 +78,7 @@ export async function loadEngine(progress) {
       progress && progress('Loading face library…');
       const H = await import(BASE + 'dist/human.esm.js');
       const h = new H.Human(CFG);
-      progress && progress('Loading face models (first time only, about 17 MB)…');
+      progress && progress('Loading face models (first time only, about 20 MB)…');
       await h.load();
       try { arc = await h.tf.loadGraphModel(ARC_CACHE); } catch (e) { arc = null; }
       if (!arc) {
@@ -158,19 +166,19 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // Reads the useful numbers out of one Human face result.
 function info(f, W, H) {
   const m = f.mesh || [];
-  let yaw = 0, open = null;
+  let yaw = 0, eyes = null;
   if (m.length >= 468) {
     const xd = m[33][0] - m[263][0];
     const zd = (m[33][2] || 0) - (m[263][2] || 0);
     yaw = xd !== 0 ? zd / xd : 0;
-    const l = Math.abs(m[374][1] - m[386][1]) / Math.max(1e-6, Math.abs(m[443][1] - m[450][1]));
-    const r = Math.abs(m[145][1] - m[159][1]) / Math.max(1e-6, Math.abs(m[223][1] - m[230][1]));
-    open = (l + r) / 2;
+    // openness of each eye: eyelid gap / height of the eye area (Human's blink measure, as distances)
+    const d = (i, j) => Math.hypot(m[i][0] - m[j][0], m[i][1] - m[j][1]);
+    eyes = [d(386, 374) / Math.max(1e-6, d(443, 450)), d(159, 145) / Math.max(1e-6, d(223, 230))];
   }
   const [x, y, w, h] = f.box;
   return {
     box: f.box, w: w, frac: w / Math.max(1, W), cx: (x + w / 2) / W, cy: (y + h / 2) / H,
-    yaw: yaw, open: open, score: f.faceScore || f.boxScore || f.score || 0,
+    yaw: yaw, eyes: eyes, score: f.faceScore || f.boxScore || f.score || 0,
     real: typeof f.real === 'number' ? f.real : null, live: typeof f.live === 'number' ? f.live : null,
     emb: null, mesh: m,
   };
@@ -252,8 +260,10 @@ export function cropPhoto(video, box) {
 // ---------------------------------------------------------------- frame loop helper
 class FrameSource {
   constructor(video, canvas, mirror) { this.video = video; this.canvas = canvas; this.mirror = mirror; this.stopped = false; }
-  async frame(full) {
+  // mode: false = LIGHT, true = FULL (with descriptor), 'eyes' = EYES (blink)
+  async frame(mode) {
     if (this.stopped) throw stopErr();
+    const full = mode === true;
     // next camera frame; the timer keeps the loop going if the browser pauses frame callbacks
     await new Promise(r => {
       let done = false;
@@ -263,7 +273,7 @@ class FrameSource {
     });
     if (this.stopped) throw stopErr();
     const W = this.video.videoWidth, H = this.video.videoHeight;
-    const res = await human.detect(this.video, full ? FULL : LIGHT);
+    const res = await human.detect(this.video, full ? FULL : mode === 'eyes' ? EYES : LIGHT);
     if (this.stopped) throw stopErr();
     const faces = (res.face || []).filter(f => (f.faceScore || f.boxScore || 0) > 0.4).map(f => info(f, W, H));
     if (full) addEmb(faces, this.video);
@@ -292,6 +302,36 @@ class FrameSource {
   stop() { this.stopped = true; }
 }
 function stopErr() { const e = new Error('stopped'); e.code = 'STOPPED'; return e; }
+
+// ---------------------------------------------------------------- blink
+// A blink = the eyes close well below this person's OWN open-eye level, then open again.
+// Openness comes from EYES frames: the eye model follows the eyelids, the face mesh alone hardly
+// moves when the eyes close. Measured 17 Dec 2026 on Human's sample photos (same person):
+//   face mesh only   eyes open 0.32-0.42   tightly shut 0.19 / 0.25   a wink 0.36 / 0.36 (no change)
+//   with eye model   eyes open 0.37-0.50   tightly shut 0.05 / 0.15   a wink 0.31 / 0.17
+// The old test (below 0.20, or 60% of the level) missed most real blinks.
+// With the head turned, Human refines only the nearer eye, so one eye far down also counts.
+const BLINK = { warm: 3, keep: 12, level: 0.7, closeAvg: 0.6, closeOne: 0.45, reopen: 0.75 };
+export class BlinkWatch {
+  constructor() { this.hist = [[], []]; this.closed = false; this.rel = null; }
+  // eyes = [left, right] openness of one EYES frame. Returns true when a whole blink was seen.
+  push(eyes) {
+    if (!eyes || !isFinite(eyes[0]) || !isFinite(eyes[1])) return false;
+    const ref = this.hist.map(a => pick(a, BLINK.level));
+    if (this.hist[0].length < BLINK.warm || !(ref[0] > 0.01) || !(ref[1] > 0.01)) { this.keep(eyes); return false; }
+    const rel = [eyes[0] / ref[0], eyes[1] / ref[1]];
+    this.rel = (rel[0] + rel[1]) / 2;
+    if (!this.closed) {
+      if (this.rel < BLINK.closeAvg || Math.min(rel[0], rel[1]) < BLINK.closeOne) this.closed = true;
+      else this.keep(eyes);
+      return false;
+    }
+    return this.rel > BLINK.reopen;
+  }
+  keep(eyes) { this.hist.forEach((a, i) => { a.push(eyes[i]); if (a.length > BLINK.keep) a.shift(); }); }
+}
+// value at fraction p of the sorted list (0.7 = a typical open-eye frame, not the widest)
+function pick(a, p) { if (!a.length) return 0; const s = a.slice().sort((x, y) => x - y); return s[Math.floor(p * (s.length - 1))]; }
 
 const MSG = {
   noface: ['Look at the camera', 'கேமராவைப் பாருங்கள்'],
@@ -386,7 +426,7 @@ export class Scanner {
   async attempt() {
     const R = this.rules;
     const t0 = now();
-    const embs = [], reals = [], lives = [], opens = [];
+    const embs = [], reals = [], lives = [];
     let last = null, lostAt = 0;
     const timeLeft = () => T.attemptMs - (now() - t0);
     const track = (fr) => {
@@ -410,7 +450,6 @@ export class Scanner {
       const f = track(fr);
       if (!f) continue;
       if (Math.abs(f.yaw) > T.frontYaw) { this.prompt('front'); continue; }
-      if (f.open !== null) opens.push(f.open);
       if (f.emb && f.real !== null && f.live !== null) { embs.push(f.emb); reals.push(f.real); lives.push(f.live); }
     }
     // quick fail on obvious photos / screens before asking for a blink
@@ -421,20 +460,23 @@ export class Scanner {
     if (ch === 'both') ch = 'blink+turn';
     const need = ch === 'off' ? [] : ch.split('+');
     const done = [];
-    const baseOpen = opens.length ? avg(opens) : null;
     for (const c of need) {
       this.prompt(c);
       const c0 = now();
-      let closed = false, turned = false;
+      const bw = new BlinkWatch();
+      let turned = false, away = false;
       for (;;) {
-        if (now() - c0 > T.challengeMs || timeLeft() < 0) throw retry(c === 'blink' ? 'noblink' : 'noturn');
-        const fr = await this.src.frame(false);
+        if (now() - c0 > T.challengeMs) throw retry(c === 'blink' ? 'noblink' : 'noturn');
+        const fr = await this.src.frame(c === 'blink' ? 'eyes' : false);
         const f = track(fr);
         if (!f) continue;
         if (c === 'blink') {
-          if (f.open === null || baseOpen === null) continue;
-          if (!closed && f.open < Math.min(0.2, baseOpen * 0.6)) closed = true;
-          else if (closed && f.open > baseOpen * 0.75) break;
+          // eyes are read only while the face looks roughly at the camera
+          if (Math.abs(f.yaw) > T.blinkYaw) { if (!away) { away = true; this.prompt('front'); } continue; }
+          if (away) { away = false; this.prompt('blink'); }
+          const seen = bw.push(f.eyes);
+          STATS.eye = bw.rel === null ? null : round2(bw.rel);
+          if (seen) break;
         } else {
           if (!turned && Math.abs(f.yaw) > T.turnYaw) { turned = true; this.prompt('back'); }
           else if (turned && Math.abs(f.yaw) < T.frontYaw) break;
@@ -445,8 +487,9 @@ export class Scanner {
     // C: one more straight-on frame after the challenge (same face?)
     this.prompt('checking');
     let after = null;
+    const a0 = now();
     while (!after) {
-      if (timeLeft() < -3000) throw retry('front');
+      if (now() - a0 > T.afterMs) throw retry('front');
       const fr = await this.src.frame(true);
       const f = track(fr);
       if (!f || Math.abs(f.yaw) > T.frontYaw || !f.emb) continue;
@@ -522,19 +565,17 @@ export class Enroller {
     for (let i = 0; i < 3; i++) await grab(front, 'front');
     // live person: blink once (unless the admin switched challenges off)
     if (R.challenge !== 'off') {
-      const base = [];
       this.step('blink', out.length, TOTAL);
-      let closed = false;
+      const bw = new BlinkWatch();
       const t0 = now();
       for (;;) {
         if (now() - t0 > 15000) throw retry('noblink');
-        const fr = await this.src.frame(false);
+        const fr = await this.src.frame('eyes');
         const [f] = pickFace(fr);
-        if (!f || f.open === null) continue;
-        if (base.length < 3) { base.push(f.open); continue; }
-        const b = avg(base);
-        if (!closed && f.open < Math.min(0.2, b * 0.6)) closed = true;
-        else if (closed && f.open > b * 0.75) break;
+        if (!f || Math.abs(f.yaw) > T.blinkYaw) continue;
+        const seen = bw.push(f.eyes);
+        STATS.eye = bw.rel === null ? null : round2(bw.rel);
+        if (seen) break;
       }
     }
     // side views make recognition work when people do not stand perfectly straight

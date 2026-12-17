@@ -7,7 +7,7 @@
 // =====================================================================
 import * as FX from './face.js';
 
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.0.3';
 const LS = { api: 'cp-att-api', ses: 'cp-att-session', dev: 'cp-att-device', theme: 'cp-att-theme', last: 'cp-att-last', cam: 'cp-att-camera' };
 const IST = 'Asia/Kolkata';
 
