@@ -63,41 +63,85 @@ const T = {
   attemptMs: 12000,     // part A (straight-on frames)
   challengeMs: 8000,    // blink / head turn, counted on its own
   afterMs: 5000,        // part C (one more straight-on frame)
+  sideMs: 10000,        // registration: time for the two side views together, then they are skipped (was 30 s)
 };
 
 let human = null;
 let arc = null;
-// live diagnostics (frames seen, why the last frame was not used) for the test screens
-export const STATS = { frames: 0, faces: 0, why: '', yaw: 0, real: null, live: null, emb: false, ms: 0, eye: null };
+// live diagnostics (frames seen, why the last frame was not used, time per frame) for the test screens
+export const STATS = { frames: 0, faces: 0, why: '', yaw: 0, real: null, live: null, emb: false, ms: 0, det: 0, arcMs: 0, eye: null };
+// start-up timings in ms (shown on the App screen) and the step now running
+export const LOAD = { step: '', since: 0, pct: null, lib: 0, models: 0, arc: 0, arcFrom: '', warm: 0, total: 0 };
 let loading = null;
+const listeners = new Set();
+function stage(step, pct) {
+  LOAD.step = step; LOAD.pct = pct === undefined ? null : pct;
+  listeners.forEach(f => { try { f(loadText()); } catch (e) { /* screen gone */ } });
+}
+// "Loading face models (first time only, about 20 MB)… 12 s"
+export function loadText() {
+  if (human) return 'Face engine ready';
+  const s = LOAD.since ? Math.round((now() - LOAD.since) / 1000) : 0;
+  return (LOAD.step || 'Loading face engine…') + (LOAD.pct !== null ? ' ' + LOAD.pct + '%' : '') + (s >= 3 ? ' · ' + s + ' s' : '');
+}
+// a phone can be told to use one engine backend (tests, or a phone with a faulty GPU driver):
+// localStorage 'cp-att-backend' = 'webgl' | 'webgpu' | 'wasm'; empty = Human's choice
+function forcedBackend() { try { return localStorage.getItem('cp-att-backend') || ''; } catch (e) { return ''; } }
 
+// Loads the libraries and models once per app start. Any screen may call it early (the app starts
+// it in the background) and again later with its own progress callback: every caller gets the
+// progress text while the one shared load runs.
 export async function loadEngine(progress) {
   if (human) return human;
+  if (progress) { listeners.add(progress); progress(loadText()); }
   if (!loading) {
+    const tick = setInterval(() => stage(LOAD.step, LOAD.pct), 1000); // seconds counter on screen
     loading = (async () => {
-      progress && progress('Loading face library…');
+      LOAD.since = now();
+      let t = now();
+      const lap = () => { const d = Math.round(now() - t); t = now(); return d; };
+      stage('Loading face library…');
       const H = await import(BASE + 'dist/human.esm.js');
-      const h = new H.Human(CFG);
-      progress && progress('Loading face models (first time only, about 20 MB)…');
+      LOAD.lib = lap();
+      const cfg = Object.assign({}, CFG);
+      if (forcedBackend()) cfg.backend = forcedBackend();
+      const h = new H.Human(cfg);
+      stage('Loading face models (first time only, about 20 MB)…');
       await h.load();
-      try { arc = await h.tf.loadGraphModel(ARC_CACHE); } catch (e) { arc = null; }
+      LOAD.models = lap();
+      try { arc = await h.tf.loadGraphModel(ARC_CACHE); LOAD.arcFrom = 'phone'; } catch (e) { arc = null; }
       if (!arc) {
-        arc = await h.tf.loadGraphModel(ARC_URL);
+        stage('Downloading the recognition model (first time only, 12 MB)…', 0);
+        arc = await h.tf.loadGraphModel(ARC_URL, { onProgress: p => stage(LOAD.step, Math.round(p * 100)) });
+        LOAD.arcFrom = 'internet';
         try { await arc.save(ARC_CACHE); } catch (e) { /* private mode: no cache */ }
       }
-      progress && progress('Starting the face engine…');
+      LOAD.arc = lap();
+      stage('Preparing the face engine for this phone (the first time can take a minute)…');
       await h.warmup();
+      // the recognition model too, in the shape arcEmbed() uses (picture + mirror image), and wait
+      // for the result, so the first real capture does not stop to prepare the graphics programs
+      const y = h.tf.tidy(() => arc.execute(h.tf.zeros([2, 112, 112, 3])));
+      await (Array.isArray(y) ? y[0] : y).data();
+      h.tf.dispose(y);
+      LOAD.warm = lap();
+      LOAD.total = Math.round(now() - LOAD.since);
       human = h;
-      h.tf.tidy(() => { arc.execute(h.tf.zeros([1, 112, 112, 3])); });
+      stage('Face engine ready');
+      listeners.clear();
       return h;
-    })();
-    loading.catch(() => { loading = null; });
+    })().catch(e => {
+      const x = new Error('The face engine could not start (' + ((e && e.message) || e) + '). Check the internet connection and try again.');
+      x.code = 'ENGINE';
+      throw x;
+    });
+    loading.then(() => clearInterval(tick), () => { clearInterval(tick); loading = null; LOAD.step = ''; listeners.clear(); });
   }
-  return loading;
+  try { return await loading; } finally { if (progress) listeners.delete(progress); }
 }
 
 export function engineInfo() {
-  return human ? { version: human.version, backend: human.tf && human.tf.getBackend ? human.tf.getBackend() : '' } : null;
+  return human ? { version: human.version, backend: human.tf && human.tf.getBackend ? human.tf.getBackend() : '', load: Object.assign({}, LOAD) } : null;
 }
 
 // Cosine similarity, same as Code.gs similarity_(): 1 = identical, 0 = unrelated.
@@ -273,10 +317,12 @@ class FrameSource {
     });
     if (this.stopped) throw stopErr();
     const W = this.video.videoWidth, H = this.video.videoHeight;
+    const d0 = now();
     const res = await human.detect(this.video, full ? FULL : mode === 'eyes' ? EYES : LIGHT);
+    STATS.det = Math.round(now() - d0);
     if (this.stopped) throw stopErr();
     const faces = (res.face || []).filter(f => (f.faceScore || f.boxScore || 0) > 0.4).map(f => info(f, W, H));
-    if (full) addEmb(faces, this.video);
+    if (full) { const a0 = now(); addEmb(faces, this.video); STATS.arcMs = Math.round(now() - a0); }
     this.draw(faces, W, H);
     STATS.frames++; STATS.faces = faces.length; STATS.ms = Math.round(now() - this.lastT || 0); this.lastT = now();
     if (faces[0]) { STATS.yaw = +faces[0].yaw.toFixed(2); STATS.real = faces[0].real; STATS.live = faces[0].live; STATS.emb = !!faces[0].emb; }
@@ -302,6 +348,30 @@ class FrameSource {
   stop() { this.stopped = true; }
 }
 function stopErr() { const e = new Error('stopped'); e.code = 'STOPPED'; return e; }
+
+// Opens the camera and loads the engine at the same time, so the picture shows while the
+// engine is still getting ready (onCamera), with the loading text through onLoad.
+// A screen closed while this runs gets STOPPED and the camera is switched off again; closing
+// (or switching camera) does not wait for a slow first-time engine load, which carries on.
+async function startBoth(o) {
+  const halt = new Promise((_, rej) => { o.halt = () => rej(stopErr()); }); // stop() rejects it
+  halt.catch(() => {});
+  const eng = loadEngine(o.onLoad);
+  eng.catch(() => {}); // reported below, after the camera
+  try {
+    await openCamera(o.video, o.facing); // not interrupted: a stream that opens late would stay on
+    if (o.closed) throw stopErr();
+    if (o.onCamera) o.onCamera();
+    await Promise.race([eng, halt]);
+    if (o.closed) throw stopErr();
+  } catch (e) {
+    stopCamera(o.video);
+    throw e;
+  } finally {
+    o.halt = null;
+  }
+  o.src = new FrameSource(o.video, o.canvas, o.facing === 'user');
+}
 
 // ---------------------------------------------------------------- blink
 // A blink = the eyes close well below this person's OWN open-eye level, then open again.
@@ -370,19 +440,21 @@ export class Scanner {
     this.video = video; this.canvas = canvas;
     this.rules = opts.rules || { challenge: 'blink', antispoofMin: 0.6, livenessMin: 0.6 };
     this.onPrompt = opts.onPrompt || (() => {});
+    this.onLoad = opts.onLoad || null;     // loading text while the engine gets ready
+    this.onCamera = opts.onCamera || null; // the camera picture is showing
     this.facing = opts.facing || 'user'; // 'environment' = back camera, the supervisor points the phone at the worker
     this.src = null;
+    this.closed = false;
+    this.halt = null;
     this.busy = false;
     this.lastEmb = null; // face of the last completed scan (waitForClear)
   }
 
-  async start() {
-    await loadEngine();
-    await openCamera(this.video, this.facing);
-    this.src = new FrameSource(this.video, this.canvas, this.facing === 'user');
-  }
+  async start() { await startBoth(this); }
 
   stop() {
+    this.closed = true;
+    if (this.halt) this.halt();
     if (this.src) this.src.stop();
     stopCamera(this.video);
   }
@@ -519,18 +591,18 @@ export class Enroller {
     this.video = video; this.canvas = canvas;
     this.rules = opts.rules || { challenge: 'blink', antispoofMin: 0.6, livenessMin: 0.6 };
     this.onStep = opts.onStep || (() => {});
+    this.onLoad = opts.onLoad || null;
+    this.onCamera = opts.onCamera || null;
     this.facing = opts.facing || 'user';
     this.src = null;
+    this.closed = false;
+    this.halt = null;
     this.skipSides = false;
   }
 
-  async start() {
-    await loadEngine();
-    await openCamera(this.video, this.facing);
-    this.src = new FrameSource(this.video, this.canvas, this.facing === 'user');
-  }
+  async start() { await startBoth(this); }
 
-  stop() { if (this.src) this.src.stop(); stopCamera(this.video); }
+  stop() { this.closed = true; if (this.halt) this.halt(); if (this.src) this.src.stop(); stopCamera(this.video); }
 
   step(key, n, total) { const m = MSG[key] || [key, '']; this.onStep({ key: key, en: m[0], ta: m[1], n: n, total: total }); }
 
@@ -582,7 +654,7 @@ export class Enroller {
     let sideSign = 0;
     const tSide = now();
     const side = f => Math.abs(f.yaw) > T.frontYaw + 0.03 && Math.abs(f.yaw) < T.sideMax && (sideSign === 0 || Math.sign(f.yaw) !== sideSign);
-    const giveUp = () => this.skipSides || now() - tSide > 30000;
+    const giveUp = () => this.skipSides || now() - tSide > T.sideMs;
     for (let i = 0; i < 2; i++) {
       const f = await grab(side, i === 0 ? 'left' : 'other', giveUp);
       if (!f) break;

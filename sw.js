@@ -2,7 +2,7 @@
 // - app files: network first (so an upload is picked up at once), cached copy when offline
 // - libraries, face models, fonts from the CDNs: cached once, then served from the phone
 // - the attendance server (script.google.com): never cached, always live
-const VERSION = 'cp-att-1.0.3';
+const VERSION = 'cp-att-1.0.4';
 const SHELL = 'shell-' + VERSION;
 const CDN = 'cdn-v1';
 const FILES = ['./', 'index.html', 'app.css', 'app.js', 'face.js', 'config.js', 'manifest.webmanifest',

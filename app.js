@@ -7,7 +7,7 @@
 // =====================================================================
 import * as FX from './face.js';
 
-const APP_VERSION = '1.0.3';
+const APP_VERSION = '1.0.4';
 const LS = { api: 'cp-att-api', ses: 'cp-att-session', dev: 'cp-att-device', theme: 'cp-att-theme', last: 'cp-att-last', cam: 'cp-att-camera' };
 const IST = 'Asia/Kolkata';
 
@@ -523,6 +523,7 @@ async function manualFlow(preId, kioskToken) {
 // ---------------- EMPLOYEES
 const EMP = { q: '', f: 'Active', list: null };
 VIEWS.emp = async (el) => {
+  preloadFace();
   EMP.list = (await api('employees')).employees;
   el.innerHTML = `<div class="toolbar"><div class="search"><svg><use href="#i-search"/></svg><input id="empQ" type="search" placeholder="Search name, ID, department" value="${esc(EMP.q)}"></div></div>
     <div class="filters" id="empF"></div><div class="card" style="padding:4px 12px" id="empList"></div>
@@ -546,6 +547,7 @@ function drawEmp() {
 }
 
 VIEWS.empOne = async (el, args) => {
+  preloadFace();
   if (!EMP.list) EMP.list = (await api('employees')).employees;
   let e = EMP.list.find(x => x.id === args.id);
   if (!e) { EMP.list = (await api('employees')).employees; e = EMP.list.find(x => x.id === args.id); }
@@ -572,6 +574,7 @@ VIEWS.empOne = async (el, args) => {
 ACT.empNew = () => empForm(null);
 ACT.empEdit = el => empForm((EMP.list || []).find(e => e.id === el.dataset.id));
 async function empForm(e) {
+  preloadFace();
   if (!S.lists) await loadLists();
   const L = S.lists;
   const v = e || { name: '', dept: '', desig: '', mobile: '', joining: today(), shift: L.defaultShift, status: 'Active', consent: false, notes: '' };
@@ -633,6 +636,17 @@ ACT.faceDel = async el => {
 
 // ---------------- CAMERA SCREEN: face registration and test scan
 const CAM = { close: null };
+// Starts the face engine in the background on the screens that lead to the camera (employees,
+// More, scanner phones), so a face registration does not wait for it. First time on a phone:
+// about 20 MB of models, then the phone prepares them for its graphics chip (can take a minute).
+// Admins only: a supervisor's phone never opens the camera screens.
+function preloadFace() {
+  if (!isAdmin() || FX.engineInfo() || preloadFace.on) return;
+  preloadFace.on = true;
+  setTimeout(() => { FX.loadEngine().catch(() => { preloadFace.on = false; }); }, 400);
+}
+const camLoad = m => { $('#cLoadMsg').textContent = m; };
+const camSeen = () => { $('#cLoad').classList.add('see'); };
 function camOpen(title, sub) {
   show('cam');
   $('#cTitle').textContent = title;
@@ -640,7 +654,8 @@ function camOpen(title, sub) {
   $('#cSteps').innerHTML = '';
   $('#cSkip').hidden = true;
   $('#cLoad').hidden = false;
-  $('#cLoadMsg').textContent = 'Loading face engine…';
+  $('#cLoad').classList.remove('see');
+  $('#cLoadMsg').textContent = FX.engineInfo() ? 'Starting camera…' : FX.loadText();
   $('#cEn').textContent = 'Starting camera…';
   $('#cTa').textContent = '';
   if (!(history.state && history.state.cam)) history.pushState({ cam: 1 }, '');
@@ -667,11 +682,13 @@ async function enrollFlow(id) {
   for (;;) {
     camOpen('Register face', e.name + ' · ' + e.id);
     const en = new FX.Enroller($('#cVideo'), $('#cCanvas'), {
-      rules: S.lists.rules, facing: facing,
+      rules: S.lists.rules, facing: facing, onLoad: camLoad, onCamera: camSeen,
       onStep: st => {
         camPrompt(st);
         $('#cSteps').innerHTML = Array.from({ length: st.total || 6 }, (_, i) => `<i class="${i < st.n ? 'on' : ''}"></i>`).join('');
-        if ((st.key === 'left' || st.key === 'other') && !enrollFlow.t) enrollFlow.t = setTimeout(() => { $('#cSkip').hidden = false; }, 12000);
+        // Skip shows for the side views (they also stop by themselves after 10 s), and goes after them
+        if (st.key === 'left' || st.key === 'other') $('#cSkip').hidden = false;
+        else if (st.key === 'front' || st.key === 'blink') $('#cSkip').hidden = true;
       },
     });
     mirrorFor(facing, $('#cVideo'), $('#cCanvas'));
@@ -686,14 +703,12 @@ async function enrollFlow(id) {
       $('#cLoad').hidden = true;
       res = await en.run();
     } catch (err) {
-      clearTimeout(enrollFlow.t); enrollFlow.t = 0;
       en.stop();
       if (flip) { facing = otherFacing(facing); store.set(LS.cam, facing); continue; }
       if (stopped || err.code === 'STOPPED') return;
       camDone();
       return toast(err.code === 'RETRY' ? 'No blink seen. Try again in good light.' : err.message, 'bad');
     }
-    clearTimeout(enrollFlow.t); enrollFlow.t = 0;
     en.stop();
     camDone();
     if (!res.ok && !await confirmBox('Liveness check weak', `Anti-spoof ${res.real}, liveness ${res.live} (needed ${S.lists.rules.antispoofMin} / ${S.lists.rules.livenessMin}). Use good front light, no glare. Save anyway?`, 'Save anyway')) return;
@@ -726,7 +741,7 @@ ACT.testFace = async () => {
   for (;;) {
     camOpen('Test recognition', 'Nothing is recorded');
     let stopped = false, flip = false;
-    const sc = new FX.Scanner($('#cVideo'), $('#cCanvas'), { rules: S.lists.rules, onPrompt: camPrompt, facing: facing });
+    const sc = new FX.Scanner($('#cVideo'), $('#cCanvas'), { rules: S.lists.rules, onPrompt: camPrompt, facing: facing, onLoad: camLoad, onCamera: camSeen });
     mirrorFor(facing, $('#cVideo'), $('#cCanvas'));
     CAM.close = () => { stopped = true; sc.stop(); camDone(); };
     ACT.camFlip = () => { flip = true; sc.stop(); };
@@ -811,6 +826,7 @@ VIEWS.hist = async (el, args) => {
 
 // ---------------- MORE
 VIEWS.more = async (el) => {
+  preloadFace();
   const A = isAdmin();
   const items = [
     ['devices', 'phone', 'Scanner phones', S.dev ? 'This phone: ' + S.dev.name : 'Make a phone the face scanner', A],
@@ -826,6 +842,7 @@ VIEWS.more = async (el) => {
 };
 
 VIEWS.devices = async (el) => {
+  preloadFace();
   const L = await api('devices');
   el.innerHTML = `<div class="card"><div class="card-h"><h2>${ic('phone')} This phone</h2></div>
     ${S.dev ? `<p>Registered as <b>${esc(S.dev.name)}</b> (${esc(S.dev.id)}) · ${esc(S.dev.mode)}</p><div class="btnrow"><button class="btn primary" type="button" data-act="openKiosk">${ic('face')} Open scanner</button><button class="btn danger" type="button" data-act="devForget">Remove from this phone</button></div>`
@@ -996,7 +1013,7 @@ VIEWS.server = async (el) => {
   const info = FX.engineInfo();
   el.innerHTML = `<div class="card"><h2>Server</h2><p class="small muted" style="word-break:break-all">${esc(apiUrl())}</p>
     <div class="btnrow"><button class="btn" type="button" data-act="ping">${ic('refresh')} Test connection</button>${window.CP_CONFIG && window.CP_CONFIG.API_URL ? '' : `<button class="btn" type="button" data-act="changeServer">Change server</button>`}</div></div>
-    <div class="card"><h2>App</h2><dl class="kv"><dt>Version</dt><dd>${APP_VERSION}</dd><dt>Face model</dt><dd>${esc(FX.MODEL)}</dd><dt>Face engine</dt><dd>${info ? esc(info.version + ' · ' + info.backend) : 'not loaded on this screen'}</dd><dt>Install</dt><dd>${matchMedia('(display-mode: standalone)').matches ? 'Installed app' : 'Browser tab · Chrome menu ⋮ → Add to Home screen / Install app'}</dd></dl></div>
+    <div class="card"><h2>App</h2><dl class="kv"><dt>Version</dt><dd>${APP_VERSION}</dd><dt>Face model</dt><dd>${esc(FX.MODEL)}</dd><dt>Face engine</dt><dd>${info ? esc(info.version + ' · ' + info.backend + ' · ready in ' + (info.load.total / 1000).toFixed(1) + ' s (models from ' + (info.load.arcFrom === 'internet' ? 'the internet' : 'this phone') + ')') : 'not loaded yet'}</dd><dt>Install</dt><dd>${matchMedia('(display-mode: standalone)').matches ? 'Installed app' : 'Browser tab · Chrome menu ⋮ → Add to Home screen / Install app'}</dd></dl></div>
     <div class="card prose"><h3>Quick help</h3><ul><li>Worker not recognised often: register the face again in the same light as the gate, or lower MATCH_THRESHOLD a little (Settings).</li><li>Someone shown as another person: raise MATCH_THRESHOLD, check the AUDIT_LOG, correct the record.</li><li>Scanner says "not registered as a scanner": an admin switched it off or it was removed; register it again.</li></ul></div>`;
 };
 ACT.ping = async () => { try { const r = await api('ping', {}, { noAuth: true }); toast('Connected · ' + r.company + ' · server model ' + (r.model === FX.MODEL ? 'matches' : 'DIFFERENT: ' + r.model), r.model === FX.MODEL ? 'ok' : 'bad'); } catch (e) { toast(e.message, 'bad'); } };
@@ -1102,9 +1119,13 @@ async function startKiosk() {
   clearInterval(K.clock);
   K.clock = setInterval(tickClock, 1000);
   keepAwake();
+  let loadMsg = true; // engine loading text, only while this start is still waiting for it
   try {
+    const eng = FX.loadEngine(m => { if (loadMsg && gen === K.gen) $('#kLoadMsg').textContent = m; });
+    eng.catch(() => {}); // reported by the await below
     await kioskInit();
-    await FX.loadEngine(m => { $('#kLoadMsg').textContent = m; });
+    await eng;
+    loadMsg = false;
     if (gen !== K.gen) return;
     $('#kLoadMsg').textContent = 'Starting camera…';
     K.facing = camFacing();
@@ -1116,6 +1137,8 @@ async function startKiosk() {
     $('#kLoad').hidden = true;
     kioskLoop(gen, K.scanner);
   } catch (e) {
+    loadMsg = false;
+    if (gen !== K.gen || e.code === 'STOPPED') return; // a newer start (camera switch, Try again) took over
     if (e.code === 'DEVICE') { S.dev = null; store.set(LS.dev, null); return showLogin(e.message + '. Log in as admin to register it again.'); }
     $('#kLoadMsg').innerHTML = esc(e.message) + '<br><br><button class="btn outline-light" type="button" data-act="kRetry">Try again</button> <button class="btn outline-light" type="button" data-act="kAdmin">Admin</button>';
   }
